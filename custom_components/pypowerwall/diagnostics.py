@@ -10,13 +10,16 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from . import PypowerwallConfigEntry
-from .const import CONF_GW_PWD, CONF_SITEID
+from .const import CONF_GW_PWD, CONF_SITEID, CONF_TARIFF_EXPORT_RATES, CONF_TARIFF_IMPORT_RATES
 
 TO_REDACT = {
     CONF_EMAIL,
     CONF_PASSWORD,
     CONF_GW_PWD,
     CONF_SITEID,
+    # Octopus Energy entity IDs carry the meter serial number and MPANs.
+    CONF_TARIFF_IMPORT_RATES,
+    CONF_TARIFF_EXPORT_RATES,
     "din",
     "id",
     "gateway_id",
