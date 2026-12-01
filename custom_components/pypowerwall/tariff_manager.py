@@ -324,6 +324,7 @@ class TariffManager:
             raise HomeAssistantError("The export window can be at most 24 hours long")
         if end - now > MAX_WINDOW_AHEAD:
             raise HomeAssistantError("The export window must end within the next 7 days")
+        self._windows = [w for w in self._windows if w.end > now]
         if any(w.start < end and start < w.end for w in self._windows):
             raise HomeAssistantError("The export window overlaps one already set")
         self._windows.append(ExportWindow(start, end, price))
