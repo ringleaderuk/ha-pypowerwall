@@ -8,6 +8,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.pypowerwall.const import (
     CONF_CONN_TYPE,
     CONF_GW_PWD,
+    CONF_TARIFF_EXPORT_RATES,
+    CONF_TARIFF_IMPORT_RATES,
     CONN_TYPE_TEDAPI,
     DOMAIN,
 )
@@ -32,6 +34,10 @@ async def test_diagnostics_redacts_and_includes_raw_payloads(hass: HomeAssistant
         domain=DOMAIN,
         unique_id=DIN,
         data={CONF_CONN_TYPE: CONN_TYPE_TEDAPI, CONF_HOST: "192.168.91.1", CONF_GW_PWD: "secret"},
+        options={
+            CONF_TARIFF_IMPORT_RATES: "event.octopus_energy_electricity_m1_123_day_rates",
+            CONF_TARIFF_EXPORT_RATES: "event.octopus_energy_electricity_m1_456_export_day_rates",
+        },
     )
     entry.add_to_hass(hass)
     with patch(CONNECT_TARGET, return_value=pw):
@@ -41,6 +47,8 @@ async def test_diagnostics_redacts_and_includes_raw_payloads(hass: HomeAssistant
     diag = await async_get_config_entry_diagnostics(hass, entry)
 
     assert diag["entry"]["data"][CONF_GW_PWD] == "**REDACTED**"
+    assert diag["entry"]["options"][CONF_TARIFF_IMPORT_RATES] == "**REDACTED**"
+    assert diag["entry"]["options"][CONF_TARIFF_EXPORT_RATES] == "**REDACTED**"
     assert diag["coordinator_data"]["battery_full_pack_energy"] == 13.0
     assert diag["coordinator_data"]["din"] == "**REDACTED**"
     raw = diag["raw"]

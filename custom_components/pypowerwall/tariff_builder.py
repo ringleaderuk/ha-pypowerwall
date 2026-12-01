@@ -63,7 +63,12 @@ def _as_datetime(value: Any) -> datetime:
 
 
 def bands_from_rates(rates: Iterable[Mapping[str, Any]], zone: tzinfo) -> list[Band]:
-    """Collapse a day of Octopus rates into bands covering the local day exactly once."""
+    """Collapse a day of Octopus rates into bands covering the local day exactly once.
+
+    Tesla's periods are wall-clock times. When the clocks go back, Octopus sends
+    the repeated hour twice; the first pass through it is kept. When they go
+    forward, the slot before the jump simply ends at the later wall-clock time.
+    """
     slots: list[Band] = []
     for rate in rates:
         try:
@@ -76,6 +81,12 @@ def bands_from_rates(rates: Iterable[Mapping[str, Any]], zone: tzinfo) -> list[B
         end_minute = end.hour * 60 + end.minute
         if end.date() > start.date() and end_minute == 0:
             end_minute = DAY_MINUTES
+        # Same-zone datetimes compare and subtract by wall clock, so use timestamps.
+        length = int((end.timestamp() - start.timestamp()) // 60)
+        if end_minute <= start_minute and end.date() == start.date() and length > 0:
+            # The slot ends inside the repeated hour, on a wall-clock time it has
+            # already passed; measure it by its real length instead.
+            end_minute = min(start_minute + length, DAY_MINUTES)
         if end_minute <= start_minute:
             raise TariffBuildError(f"Rate {rate!r} does not fit within one day")
         slots.append(Band(start_minute, end_minute, price))
@@ -84,6 +95,8 @@ def bands_from_rates(rates: Iterable[Mapping[str, Any]], zone: tzinfo) -> list[B
     bands: list[Band] = []
     position = 0
     for slot in slots:
+        if slot.start < position and slot.end <= position:
+            continue
         if slot.start != position:
             raise TariffBuildError(
                 f"Rates leave a gap or overlap at {position // 60:02d}:{position % 60:02d}"

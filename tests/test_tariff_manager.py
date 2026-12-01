@@ -212,6 +212,45 @@ async def test_window_validation(hass: HomeAssistant, tmp_path, london, start, e
     pw.set_tariff.assert_not_called()
 
 
+async def test_ended_window_does_not_block_a_new_one(
+    hass: HomeAssistant, tmp_path, london
+) -> None:
+    _set_rates(hass)
+    pw = _site(make_fake_pw())
+    await _setup(hass, pw, _cloud_data(tmp_path))
+    await hass.services.async_call(
+        DOMAIN, "set_export_window", {"end": "2026-11-27 12:30:00"}, blocking=True
+    )
+    await _advance(hass, london, 31 * 60)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_export_window",
+        {"start": "2026-11-27 12:00:00", "end": "2026-11-27 13:30:00"},
+        blocking=True,
+    )
+    periods = _sent(pw)["seasons"]["Export 2026-11-27"]["tou_periods"]
+    assert list(periods["export_window_1"]["periods"]) == [
+        {
+            "fromDayOfWeek": 0,
+            "toDayOfWeek": 6,
+            "fromHour": 12,
+            "fromMinute": 0,
+            "toHour": 13,
+            "toMinute": 30,
+        }
+    ]
+    assert "export_window_2" not in periods
+
+    with pytest.raises(HomeAssistantError, match="overlaps"):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_export_window",
+            {"start": "2026-11-27 13:00:00", "end": "2026-11-27 14:00:00"},
+            blocking=True,
+        )
+
+
 async def test_wrong_site_is_refused(hass: HomeAssistant, tmp_path, london) -> None:
     _set_rates(hass)
     pw = _site(make_fake_pw(), din="9999999-00-E--TG987654321XYZ")

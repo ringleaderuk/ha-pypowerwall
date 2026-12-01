@@ -72,6 +72,10 @@ def make_fake_pw(**overrides) -> MagicMock:
     pw.alerts.return_value = overrides.get("alerts", [])
     pw.get_grid_charging.return_value = overrides.get("grid_charging", True)
     pw.get_grid_export.return_value = overrides.get("grid_export", "battery_ok")
+    pw.set_reserve.return_value = {"set_backup_reserve_percent": {"result": "ok"}}
+    pw.set_mode.return_value = {"set_operation": {"result": "ok"}}
+    pw.set_grid_charging.return_value = True
+    pw.set_grid_export.return_value = True
     pw.schedule_max_backup.return_value = {"result": "ok"}
     pw.cancel_max_backup.return_value = {"result": "ok"}
     pw.go_off_grid.return_value = {"result": "ok"}

@@ -179,3 +179,33 @@ async def test_missing_source_reading_is_skipped_not_reset(hass: HomeAssistant) 
         await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert float(hass.states.get(entity_id).state) == 4.0
+
+
+async def test_failed_poll_is_skipped_not_integrated(hass: HomeAssistant) -> None:
+    """A failed poll keeps the old data; it must not be counted again as a fresh
+    reading. The next good reading bridges the gap, as for a missing reading.
+    """
+    pw = make_fake_pw(grid_power=100.0)
+    entry = await _setup_entry(hass, pw)
+
+    entity_id = _entity_id(hass, "grid_import_energy")
+    await _enable_and_reload(hass, entry, pw, entity_id)
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    pw.grid.side_effect = _meter(1000.0)
+    with patch(UTCNOW_TARGET, return_value=t0):
+        await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    pw.grid.side_effect = RuntimeError("gateway unreachable")
+    with patch(UTCNOW_TARGET, return_value=t0 + timedelta(hours=1)):
+        await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.last_update_success
+
+    # (1000+3000)/2 * 2h = 4 kWh; counting the stale 1000W at t0+1h would give 3.
+    pw.grid.side_effect = _meter(3000.0)
+    with patch(UTCNOW_TARGET, return_value=t0 + timedelta(hours=2)):
+        await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == 4.0

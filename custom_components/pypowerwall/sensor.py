@@ -666,6 +666,12 @@ class PowerwallEnergyIntegrationSensor(PowerwallEntity, RestoreEntity, SensorEnt
 
     @callback
     def _handle_coordinator_update(self) -> None:
+        if not self.coordinator.last_update_success:
+            # A failed poll leaves the previous data in place; integrating it again
+            # would stamp an old reading with the current time. Treat it like a
+            # missing reading and bridge the gap from the next good one.
+            super()._handle_coordinator_update()
+            return
         current_power = self._source_fn(self.coordinator.data)
         now = dt_util.utcnow()
         if self._last_power is not None and current_power is not None:

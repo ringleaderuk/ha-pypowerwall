@@ -1,7 +1,9 @@
 from unittest.mock import patch
 
+import pytest
 from conftest import DIN, make_fake_pw
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -15,6 +17,7 @@ from custom_components.pypowerwall.const import (
     CONN_TYPE_TEDAPI_V1R,
     DOMAIN,
 )
+from custom_components.pypowerwall.entity import write_failed
 
 CONNECT_TARGET = "custom_components.pypowerwall.coordinator.pypowerwall.Powerwall"
 ENTRY_DATA = {CONF_CONN_TYPE: CONN_TYPE_TEDAPI, "host": "192.168.91.1", CONF_GW_PWD: "secret"}
@@ -82,6 +85,43 @@ async def test_mode_select_reflects_state_and_writes_through(hass: HomeAssistant
     pw.set_mode.assert_called_once_with("backup")
     state = hass.states.get(entity_id)
     assert state.state == "backup"
+
+
+@pytest.mark.parametrize("result", [None, False, {"error": "Failed to write config"}])
+def test_write_failed_recognises_pypowerwall_failures(result) -> None:
+    assert write_failed(result)
+
+
+@pytest.mark.parametrize("result", [True, {"set_operation": {"result": "ok"}}, {"response": 1}])
+def test_write_failed_accepts_successes(result) -> None:
+    assert not write_failed(result)
+
+
+async def test_failed_grid_charging_write_fails_the_action(hass: HomeAssistant) -> None:
+    """A v1r gateway write that doesn't take returns None; the action must not look done."""
+    pw = make_fake_pw(grid_charging=False)
+    await _setup_entry(hass, pw, V1R_ENTRY_DATA)
+    entity_id = _entity_id(hass, "switch", "grid_charging")
+
+    pw.set_grid_charging.return_value = None
+    with pytest.raises(HomeAssistantError, match="did not accept"):
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": entity_id}, blocking=True
+        )
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "off"
+
+
+async def test_failed_operation_write_fails_the_action(hass: HomeAssistant) -> None:
+    pw = make_fake_pw(battery_reserve=20.0)
+    await _setup_entry(hass, pw, V1R_ENTRY_DATA)
+    entity_id = _entity_id(hass, "number", "battery_reserve")
+
+    pw.set_reserve.return_value = {"error": "Failed to write config"}
+    with pytest.raises(HomeAssistantError, match="did not accept"):
+        await hass.services.async_call(
+            "number", "set_value", {"entity_id": entity_id, "value": 0}, blocking=True
+        )
 
 
 async def test_tedapi_entry_has_no_cloud_only_entities_or_v1r_services(
