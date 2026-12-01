@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -35,15 +35,26 @@ FLUX_EXPORT = [
 
 
 def _rates(day: date, bands, zone=LONDON):
-    """Half-hourly Octopus Energy integration rates for one local day."""
-    start = datetime.combine(day, datetime.min.time(), zone)
+    """Half-hourly Octopus Energy integration rates for one local day.
+
+    Stepped in UTC, as Octopus's slots are, so a clock-change day has 46 or 50.
+    """
+    slot = datetime.combine(day, datetime.min.time(), zone).astimezone(UTC)
+    day_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone).astimezone(UTC)
     rates = []
-    slot = start
-    while slot.date() == day:
-        hour = slot.hour + slot.minute / 60
+    while slot < day_end:
+        local = slot.astimezone(zone)
+        hour = local.hour + local.minute / 60
         price = next(p for first, last, p in bands if first <= hour < last)
         end = slot + timedelta(minutes=30)
-        rates.append({"start": slot, "end": end, "value_inc_vat": price, "is_capped": False})
+        rates.append(
+            {
+                "start": slot.astimezone(zone),
+                "end": end.astimezone(zone),
+                "value_inc_vat": price,
+                "is_capped": False,
+            }
+        )
         slot = end
     return rates
 
@@ -95,11 +106,30 @@ class TestBandsFromRates:
         ]
         assert len(bands_from_rates(rates, LONDON)) == 5
 
-    @pytest.mark.parametrize("day", [date(2026, 3, 29), date(2026, 10, 25)])
-    def test_clock_change_days(self, day):
-        bands = bands_from_rates(_rates(day, FLUX_IMPORT), LONDON)
-        assert bands[0].start == 0
-        assert bands[-1].end == DAY_MINUTES
+    @pytest.mark.parametrize(
+        ("day", "slots"), [(date(2026, 3, 29), 46), (date(2026, 10, 25), 50)]
+    )
+    def test_clock_change_days(self, day, slots):
+        rates = _rates(day, FLUX_IMPORT)
+        assert len(rates) == slots
+        assert bands_from_rates(rates, LONDON) == [
+            Band(0, 120, 0.2805),
+            Band(120, 300, 0.16936),
+            Band(300, 960, 0.2805),
+            Band(960, 1140, 0.39164),
+            Band(1140, 1440, 0.2805),
+        ]
+
+    def test_repeated_hour_keeps_first_pass(self):
+        rates = _rates(date(2026, 10, 25), [(0, 24, 0.2805)])
+        # Slots 2-3 are 01:00-02:00 BST, slots 4-5 the same wall-clock hour in GMT.
+        for index, price in ((2, 0.1), (3, 0.1), (4, 0.5), (5, 0.5)):
+            rates[index]["value_inc_vat"] = price
+        assert bands_from_rates(rates, LONDON) == [
+            Band(0, 60, 0.2805),
+            Band(60, 120, 0.1),
+            Band(120, 1440, 0.2805),
+        ]
 
     def test_gap_rejected(self):
         rates = _rates(date(2026, 11, 27), FLUX_IMPORT)
