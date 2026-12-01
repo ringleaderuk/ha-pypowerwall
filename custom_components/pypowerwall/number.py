@@ -41,5 +41,4 @@ class PowerwallReserveNumber(PowerwallEntity, NumberEntity):
         return self.coordinator.data.battery_reserve
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.hass.async_add_executor_job(self.coordinator.pw.set_reserve, value)
-        await self.coordinator.async_request_refresh()
+        await self.async_write(self.coordinator.pw.set_reserve, value)

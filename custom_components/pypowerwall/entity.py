@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import PowerwallDataUpdateCoordinator
+
+
+def write_failed(result: Any) -> bool:
+    """Whether a pypowerwall setter's result means the write didn't happen.
+
+    pypowerwall logs and returns None or False rather than raising, and v1r's
+    operation write returns {"error": ...}.
+    """
+    if result is None or result is False:
+        return True
+    return isinstance(result, dict) and any(key in result for key in ("error", "ERROR"))
 
 
 class PowerwallEntity(CoordinatorEntity[PowerwallDataUpdateCoordinator]):
@@ -20,6 +35,19 @@ class PowerwallEntity(CoordinatorEntity[PowerwallDataUpdateCoordinator]):
         # of a config entry, so it's fixed at init time -- unlike device_info below,
         # which is derived live so it reflects the latest poll.
         self._din = coordinator.config_entry.unique_id or coordinator.data.din
+
+    async def async_write(self, setter: Callable[..., Any], *args: Any) -> None:
+        """Run a pypowerwall setter, failing the action if the Powerwall didn't take it.
+
+        The refresh runs either way, so the entity shows what the Powerwall actually has.
+        """
+        result = await self.hass.async_add_executor_job(setter, *args)
+        await self.coordinator.async_request_refresh()
+        if write_failed(result):
+            raise HomeAssistantError(
+                f"The Powerwall did not accept the change "
+                f"({getattr(setter, '__name__', 'write')}): {result!r}"
+            )
 
     @property
     def din(self) -> str:
