@@ -40,7 +40,7 @@ async def _setup_entry(hass: HomeAssistant, pw) -> MockConfigEntry:
 async def test_alerts_raised_and_cleared_fire_events(hass: HomeAssistant) -> None:
     pw = make_fake_pw(alerts=["SystemConnectedToGrid"])
     entry = await _setup_entry(hass, pw)
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, DIN)})
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     events = async_capture_events(hass, EVENT_ALERT)
 
     pw.alerts.return_value = ["SystemConnectedToGrid", "BatteryFault"]

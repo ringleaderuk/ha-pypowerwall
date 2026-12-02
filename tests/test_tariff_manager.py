@@ -265,8 +265,8 @@ async def test_ended_window_does_not_block_a_new_one(
 async def test_window_and_tariff_events(hass: HomeAssistant, tmp_path, london) -> None:
     _set_rates(hass)
     pw = _site(make_fake_pw())
-    await _setup(hass, pw, _cloud_data(tmp_path))
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, DIN)})
+    entry = await _setup(hass, pw, _cloud_data(tmp_path))
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     window_events = async_capture_events(hass, EVENT_EXPORT_WINDOW_SET)
     written_events = async_capture_events(hass, EVENT_TARIFF_WRITTEN)
     cleared_events = async_capture_events(hass, EVENT_EXPORT_WINDOWS_CLEARED)

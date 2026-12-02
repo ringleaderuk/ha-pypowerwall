@@ -33,18 +33,23 @@ ALL_EVENTS = (
 
 
 @callback
+def device_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """The entry's Powerwall device, looked up within the entry so it can't be ambiguous."""
+    identifier = (DOMAIN, entry.unique_id)
+    for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id):
+        if identifier in device.identifiers:
+            return device.id
+    return None
+
+
+@callback
 def async_fire(
     hass: HomeAssistant, entry: ConfigEntry, event_type: str, data: dict[str, Any] | None = None
 ) -> None:
-    device = (
-        dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.unique_id)})
-        if entry.unique_id
-        else None
-    )
     hass.bus.async_fire(
         event_type,
         {
-            "device_id": device.id if device else None,
+            "device_id": device_id(hass, entry),
             "entry_id": entry.entry_id,
             **(data or {}),
         },
