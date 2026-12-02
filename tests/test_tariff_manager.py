@@ -8,8 +8,13 @@ import pytest
 from conftest import DIN, make_fake_pw
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_fire_time_changed,
+)
 
 from custom_components.pypowerwall.const import (
     CONF_AUTHPATH,
@@ -22,6 +27,12 @@ from custom_components.pypowerwall.const import (
     CONN_TYPE_TEDAPI,
     CONN_TYPE_TEDAPI_V1R,
     DOMAIN,
+)
+from custom_components.pypowerwall.events import (
+    EVENT_EXPORT_WINDOW_SET,
+    EVENT_EXPORT_WINDOWS_CLEARED,
+    EVENT_TARIFF_WRITE_FAILED,
+    EVENT_TARIFF_WRITTEN,
 )
 from custom_components.pypowerwall.tariff_manager import FIRST_SYNC_SECONDS, RETRY_SECONDS
 
@@ -249,6 +260,58 @@ async def test_ended_window_does_not_block_a_new_one(
             {"start": "2026-11-27 13:00:00", "end": "2026-11-27 14:00:00"},
             blocking=True,
         )
+
+
+async def test_window_and_tariff_events(hass: HomeAssistant, tmp_path, london) -> None:
+    _set_rates(hass)
+    pw = _site(make_fake_pw())
+    entry = await _setup(hass, pw, _cloud_data(tmp_path))
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    window_events = async_capture_events(hass, EVENT_EXPORT_WINDOW_SET)
+    written_events = async_capture_events(hass, EVENT_TARIFF_WRITTEN)
+    cleared_events = async_capture_events(hass, EVENT_EXPORT_WINDOWS_CLEARED)
+
+    await hass.services.async_call(
+        DOMAIN,
+        "set_export_window",
+        {"start": "2026-11-27 13:00:00", "end": "2026-11-27 14:00:00", "price": 0.31},
+        blocking=True,
+    )
+    await hass.services.async_call(DOMAIN, "clear_export_windows", {}, blocking=True)
+    await hass.async_block_till_done()
+
+    assert window_events[0].data["device_id"] == device.id
+    assert window_events[0].data["price"] == 0.31
+    assert datetime.fromisoformat(window_events[0].data["start"]) == datetime(
+        2026, 11, 27, 13, tzinfo=LONDON
+    )
+    assert [e.data["reason"] for e in written_events] == [
+        "export window set",
+        "export windows cleared",
+    ]
+    assert written_events[0].data["windows"] == 1
+    assert cleared_events[0].data["count"] == 1
+
+
+async def test_failure_event_then_recovery(hass: HomeAssistant, tmp_path, london) -> None:
+    _set_rates(hass)
+    pw = _site(make_fake_pw())
+    pw.set_tariff.return_value = None
+    await _setup(hass, pw, _cloud_data(tmp_path))
+    failed = async_capture_events(hass, EVENT_TARIFF_WRITE_FAILED)
+    written = async_capture_events(hass, EVENT_TARIFF_WRITTEN)
+
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "update_tariff", {}, blocking=True)
+    await hass.async_block_till_done()
+    assert failed[0].data["reason"] == "update_tariff action"
+    assert failed[0].data["retry_minutes"] == RETRY_SECONDS // 60
+    assert failed[0].data["failures"] == 1
+
+    # The failed action is retried, even though no timer of its own was pending.
+    pw.set_tariff.return_value = UPDATED
+    await _advance(hass, london, RETRY_SECONDS + 1)
+    assert [e.data["reason"] for e in written] == ["retry"]
 
 
 async def test_wrong_site_is_refused(hass: HomeAssistant, tmp_path, london) -> None:

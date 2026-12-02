@@ -44,7 +44,9 @@ class PowerwallGridChargingSwitch(PowerwallEntity, SwitchEntity):
         return self.coordinator.data.grid_charging
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.async_write(self.coordinator.pw.set_grid_charging, True)
+        await self.async_write("grid charging on", self.coordinator.pw.set_grid_charging, True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.async_write(self.coordinator.pw.set_grid_charging, False)
+        await self.async_write(
+            "grid charging off", self.coordinator.pw.set_grid_charging, False
+        )

@@ -41,4 +41,4 @@ class PowerwallReserveNumber(PowerwallEntity, NumberEntity):
         return self.coordinator.data.battery_reserve
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.async_write(self.coordinator.pw.set_reserve, value)
+        await self.async_write(f"backup reserve {value:g}%", self.coordinator.pw.set_reserve, value)

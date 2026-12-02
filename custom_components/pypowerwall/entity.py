@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +12,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import PowerwallDataUpdateCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def write_failed(result: Any) -> bool:
@@ -36,18 +39,18 @@ class PowerwallEntity(CoordinatorEntity[PowerwallDataUpdateCoordinator]):
         # which is derived live so it reflects the latest poll.
         self._din = coordinator.config_entry.unique_id or coordinator.data.din
 
-    async def async_write(self, setter: Callable[..., Any], *args: Any) -> None:
+    async def async_write(self, change: str, setter: Callable[..., Any], *args: Any) -> None:
         """Run a pypowerwall setter, failing the action if the Powerwall didn't take it.
 
-        The refresh runs either way, so the entity shows what the Powerwall actually has.
+        change describes it for the log, e.g. "grid charging on". The refresh runs
+        either way, so the entity shows what the Powerwall actually has.
         """
         result = await self.hass.async_add_executor_job(setter, *args)
         await self.coordinator.async_request_refresh()
         if write_failed(result):
-            raise HomeAssistantError(
-                f"The Powerwall did not accept the change "
-                f"({getattr(setter, '__name__', 'write')}): {result!r}"
-            )
+            _LOGGER.warning("The Powerwall did not accept %s: %r", change, result)
+            raise HomeAssistantError(f"The Powerwall did not accept {change}: {result!r}")
+        _LOGGER.info("Powerwall set: %s", change)
 
     @property
     def din(self) -> str:

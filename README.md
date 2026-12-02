@@ -166,6 +166,21 @@ Powerwalls have no "export now" command. In Time-Based Control they export when 
 
 For a window to export, the Powerwall must be in Time-Based Control (`autonomous`) with export set to Everything (`battery_ok`). Tesla takes a few minutes to re-plan, so add the window at least 10 minutes before it starts. The battery exports down to its backup reserve at most.
 
+### Activity and events
+
+Besides entity state changes, the integration fires events for things that aren't a state. Each shows on the Powerwall device's Activity (for example "export window set for 27 Nov 16:00–17:00 at 42.2p/kWh") and can trigger an automation, such as a notification when a tariff update fails or the gateway raises an alert. Each event's data includes `device_id` and `entry_id`.
+
+| Event | Data | Fired when |
+| --- | --- | --- |
+| `pypowerwall_export_window_set` | `start`, `end`, `price` | An export window is added. |
+| `pypowerwall_export_windows_cleared` | `count` | `clear_export_windows` runs. |
+| `pypowerwall_tariff_written` | `reason`, `windows` | Tesla accepts a tariff. `reason` is `startup`, `rates changed`, `daily refresh`, `retry`, `export window set`, `export windows cleared` or `update_tariff action`. |
+| `pypowerwall_tariff_write_failed` | `reason`, `error`, `retry_minutes`, `failures` | A tariff update fails; it is retried after `retry_minutes`. |
+| `pypowerwall_alert` | `alert`, `state` (`raised` or `cleared`) | A gateway alert appears or clears. Alerts already active at startup are logged, not fired. |
+| `pypowerwall_max_backup` | `action` (`schedule` or `cancel`), `duration_seconds` | A max backup action is accepted. |
+
+The system log (Settings → System → Logs) also records, at Info level, each setting Home Assistant changes and any the Powerwall refuses, settings changed elsewhere (such as in the Tesla app), grid status and firmware changes, and the connection details at startup. Going off grid is logged as a warning.
+
 ### Automation examples
 
 [`docs/automations.md`](./docs/automations.md) has ready-to-paste automations for common cases: charging from the grid in a cheap time window, stopping export at negative prices, max backup during a weather warning, and a grid outage notification.
@@ -196,7 +211,9 @@ custom_components/pypowerwall/
 ├── const.py
 ├── config_flow.py        # connection-type menu + one form per mode, and options (scan interval)
 ├── coordinator.py         # DataUpdateCoordinator polling pypowerwall.Powerwall; builds Powerwall() kwargs per mode
-├── entity.py               # shared device_info base entity
+├── entity.py               # shared device_info base entity, checked writes
+├── events.py               # events fired for the Activity panel and automations
+├── logbook.py              # how those events read in the Activity panel
 ├── sensor.py
 ├── binary_sensor.py
 ├── number.py               # battery reserve control

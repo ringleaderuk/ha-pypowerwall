@@ -50,7 +50,7 @@ class PowerwallModeSelect(PowerwallEntity, SelectEntity):
         return self.coordinator.data.battery_mode
 
     async def async_select_option(self, option: str) -> None:
-        await self.async_write(self.coordinator.pw.set_mode, option)
+        await self.async_write(f"battery mode {option}", self.coordinator.pw.set_mode, option)
 
 
 class PowerwallGridExportSelect(PowerwallEntity, SelectEntity):
@@ -71,4 +71,4 @@ class PowerwallGridExportSelect(PowerwallEntity, SelectEntity):
         return self.coordinator.data.grid_export
 
     async def async_select_option(self, option: str) -> None:
-        await self.async_write(self.coordinator.pw.set_grid_export, option)
+        await self.async_write(f"grid export {option}", self.coordinator.pw.set_grid_export, option)
