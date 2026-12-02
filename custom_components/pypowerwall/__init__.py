@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from .const import (
@@ -27,7 +30,11 @@ from .const import (
     SERVICE_UPDATE_TARIFF,
 )
 from .coordinator import PowerwallDataUpdateCoordinator, async_connect_powerwall
+from .entity import write_failed
+from .events import EVENT_MAX_BACKUP, async_fire
 from .tariff_manager import TariffManager, tariff_manager_enabled
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
@@ -125,12 +132,29 @@ def _async_register_v1r_services(hass: HomeAssistant, entry: PypowerwallConfigEn
 
         async def _schedule_max_backup(call: ServiceCall) -> None:
             duration_seconds = call.data[ATTR_DURATION_SECONDS]
-            await hass.async_add_executor_job(coordinator.pw.schedule_max_backup, duration_seconds)
+            result = await hass.async_add_executor_job(
+                coordinator.pw.schedule_max_backup, duration_seconds
+            )
             await coordinator.async_request_refresh()
+            if write_failed(result):
+                _LOGGER.warning("The Powerwall did not accept max backup: %r", result)
+                raise HomeAssistantError(f"The Powerwall did not accept max backup: {result!r}")
+            _LOGGER.info("Max backup scheduled for %d seconds", duration_seconds)
+            async_fire(
+                hass,
+                target_entry,
+                EVENT_MAX_BACKUP,
+                {"action": "schedule", "duration_seconds": duration_seconds},
+            )
 
         async def _cancel_max_backup(call: ServiceCall) -> None:
-            await hass.async_add_executor_job(coordinator.pw.cancel_max_backup)
+            result = await hass.async_add_executor_job(coordinator.pw.cancel_max_backup)
             await coordinator.async_request_refresh()
+            if write_failed(result):
+                _LOGGER.warning("The Powerwall did not cancel max backup: %r", result)
+                raise HomeAssistantError(f"The Powerwall did not cancel max backup: {result!r}")
+            _LOGGER.info("Max backup cancelled")
+            async_fire(hass, target_entry, EVENT_MAX_BACKUP, {"action": "cancel"})
 
         hass.services.async_register(
             DOMAIN,

@@ -39,8 +39,18 @@ from .const import (
     POWERWALL_REQUEST_TIMEOUT,
     TARIFF_CONN_TYPES,
 )
+from .events import EVENT_ALERT, async_fire
 
 _LOGGER = logging.getLogger(__name__)
+
+# Settings logged when a poll finds them changed, whether from Home Assistant,
+# the Tesla app or Tesla itself.
+REPORTED_SETTINGS = (
+    ("battery_mode", "battery mode"),
+    ("battery_reserve", "backup reserve"),
+    ("grid_charging", "grid charging"),
+    ("grid_export", "grid export"),
+)
 
 
 @dataclass
@@ -211,11 +221,44 @@ class PowerwallDataUpdateCoordinator(DataUpdateCoordinator[PowerwallData]):
 
     async def _async_update_data(self) -> PowerwallData:
         try:
-            return await self._async_fetch()
+            data = await self._async_fetch()
         except UpdateFailed:
             if not await self._async_reconnect_cloud():
                 raise
-        return await self._async_fetch()
+            data = await self._async_fetch()
+        self._report_changes(self.data, data)
+        return data
+
+    def _report_changes(self, old: PowerwallData | None, new: PowerwallData) -> None:
+        """Log what changed since the last poll, and fire an event per gateway alert."""
+        if old is None:
+            _LOGGER.info(
+                "Connected to Powerwall %s (%s mode): firmware %s, %s batteries, grid %s",
+                new.site_name or new.din,
+                self.conn_type,
+                new.version,
+                new.battery_count if new.battery_count is not None else "unknown",
+                new.grid_status,
+            )
+            if new.alerts:
+                _LOGGER.info("Active gateway alerts: %s", ", ".join(new.alerts))
+            return
+        for field_name, label in REPORTED_SETTINGS:
+            before, after = getattr(old, field_name), getattr(new, field_name)
+            if before is not None and after is not None and before != after:
+                _LOGGER.info("Powerwall %s changed: %s -> %s", label, before, after)
+        if old.grid_status and new.grid_status and old.grid_status != new.grid_status:
+            log = _LOGGER.info if new.grid_status == "UP" else _LOGGER.warning
+            log("Grid status changed: %s -> %s", old.grid_status, new.grid_status)
+        if old.version and new.version and old.version != new.version:
+            _LOGGER.info("Powerwall firmware updated: %s -> %s", old.version, new.version)
+        before_alerts, after_alerts = set(old.alerts), set(new.alerts)
+        for alert, state in [
+            *((alert, "raised") for alert in sorted(after_alerts - before_alerts)),
+            *((alert, "cleared") for alert in sorted(before_alerts - after_alerts)),
+        ]:
+            _LOGGER.info("Gateway alert %s %s", alert, state)
+            async_fire(self.hass, self.config_entry, EVENT_ALERT, {"alert": alert, "state": state})
 
     async def _async_reconnect_cloud(self) -> bool:
         """Replace a Cloud client with one rebuilt from the auth file; True if replaced.

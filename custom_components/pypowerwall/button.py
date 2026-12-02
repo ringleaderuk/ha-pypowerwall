@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -10,6 +12,8 @@ from . import PypowerwallConfigEntry
 from .const import CONF_CONN_TYPE, GRID_ISLANDING_CONN_TYPES
 from .coordinator import PowerwallDataUpdateCoordinator
 from .entity import PowerwallEntity
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -62,8 +66,8 @@ class PowerwallGoOffGridButton(PowerwallEntity, ButtonEntity):
         # A deliberate press of this button already IS the explicit
         # confirmation pypowerwall's go_off_grid() requires, so confirm=True
         # is always passed here.
-        await self.hass.async_add_executor_job(self.coordinator.pw.go_off_grid, True)
-        await self.coordinator.async_request_refresh()
+        _LOGGER.warning("Disconnecting the home from the grid (go off grid button pressed)")
+        await self.async_write("going off grid", self.coordinator.pw.go_off_grid, True)
 
 
 class PowerwallReconnectGridButton(PowerwallEntity, ButtonEntity):
@@ -86,5 +90,4 @@ class PowerwallReconnectGridButton(PowerwallEntity, ButtonEntity):
         self._attr_unique_id = f"{self._din}_reconnect_grid"
 
     async def async_press(self) -> None:
-        await self.hass.async_add_executor_job(self.coordinator.pw.reconnect_grid)
-        await self.coordinator.async_request_refresh()
+        await self.async_write("reconnecting to the grid", self.coordinator.pw.reconnect_grid)

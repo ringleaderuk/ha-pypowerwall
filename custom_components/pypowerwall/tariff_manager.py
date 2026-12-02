@@ -17,6 +17,7 @@ while it keeps being used (pypowerwall's cloud/AUTH.md, RCA-8).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -51,6 +52,13 @@ from .const import (
     TARIFF_CONTROL_CONN_TYPES,
 )
 from .coordinator import async_connect_powerwall
+from .events import (
+    EVENT_EXPORT_WINDOW_SET,
+    EVENT_EXPORT_WINDOWS_CLEARED,
+    EVENT_TARIFF_WRITE_FAILED,
+    EVENT_TARIFF_WRITTEN,
+    async_fire,
+)
 from .tariff_builder import (
     ExportWindow,
     TariffBuildError,
@@ -69,6 +77,14 @@ MAX_WINDOW_LENGTH = timedelta(hours=24)
 MAX_WINDOW_AHEAD = timedelta(days=7)
 OPTIMIZATION_STRATEGY = "economics"
 ISSUE_TARIFF_SIGN_IN = "tariff_sign_in_failed"
+
+REASON_STARTUP = "startup"
+REASON_RATES_CHANGED = "rates changed"
+REASON_DAILY = "daily refresh"
+REASON_RETRY = "retry"
+REASON_WINDOW_SET = "export window set"
+REASON_WINDOWS_CLEARED = "export windows cleared"
+REASON_ACTION = "update_tariff action"
 
 
 def tariff_manager_enabled(entry: ConfigEntry) -> bool:
@@ -133,6 +149,7 @@ class TariffManager:
         self._lock = asyncio.Lock()
         self._unsubs: list[CALLBACK_TYPE] = []
         self._pending: CALLBACK_TYPE | None = None
+        self._failures = 0
 
     @property
     def windows(self) -> list[ExportWindow]:
@@ -165,7 +182,7 @@ class TariffManager:
                 self._async_rates_changed,
             ),
         ]
-        self._schedule(FIRST_SYNC_SECONDS, force=False)
+        self._schedule(FIRST_SYNC_SECONDS, force=False, reason=REASON_STARTUP)
 
     @callback
     def async_stop(self) -> None:
@@ -177,30 +194,24 @@ class TariffManager:
             self._pending = None
 
     @callback
-    def _schedule(self, delay: float, force: bool) -> None:
+    def _schedule(self, delay: float, force: bool, reason: str) -> None:
         if self._pending is not None:
             self._pending()
 
         async def _run(_now: datetime) -> None:
             self._pending = None
-            try:
-                await self.async_sync(force=force)
-            except HomeAssistantError as err:
-                _LOGGER.warning(
-                    "Could not update the Tesla tariff, retrying in %s minutes: %s",
-                    RETRY_SECONDS // 60,
-                    err,
-                )
-                self._schedule(RETRY_SECONDS, force=force)
+            # async_sync has logged the failure and scheduled the retry.
+            with contextlib.suppress(HomeAssistantError):
+                await self.async_sync(force=force, reason=reason)
 
         self._pending = async_call_later(self.hass, delay, _run)
 
     async def _async_daily(self, _now: datetime) -> None:
-        self._schedule(0, force=True)
+        self._schedule(0, force=True, reason=REASON_DAILY)
 
     @callback
     def _async_rates_changed(self, _event: Event) -> None:
-        self._schedule(RATES_CHANGED_DELAY_SECONDS, force=False)
+        self._schedule(RATES_CHANGED_DELAY_SECONDS, force=False, reason=REASON_RATES_CHANGED)
 
     def _rates(self, option: str) -> list[dict[str, Any]]:
         entity_id = self.entry.options[option]
@@ -245,6 +256,11 @@ class TariffManager:
                 os.path.isfile, os.path.join(authpath, AUTH_CACHE_FILENAMES[candidate])
             ):
                 mode = candidate
+                _LOGGER.debug(
+                    "Tariff writes use the %s sign-in in %s",
+                    "Fleet API" if mode == CONN_TYPE_FLEETAPI else "Cloud",
+                    authpath,
+                )
                 break
         if mode is None:
             raise HomeAssistantError(
@@ -268,11 +284,62 @@ class TariffManager:
         ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
         return pw
 
-    async def async_sync(self, force: bool = False) -> None:
-        """Write the tariff if it differs from the last one written, or always when forced."""
+    async def async_sync(self, force: bool = False, reason: str = REASON_ACTION) -> None:
+        """Write the tariff if it differs from the last one written, or always when forced.
+
+        A failure is logged, fired as an event and retried after RETRY_SECONDS,
+        then raised to the caller.
+        """
+        try:
+            written = await self._async_sync(force)
+        except HomeAssistantError as err:
+            self._failures += 1
+            _LOGGER.warning(
+                "Could not update the Tesla tariff (%s), retrying in %d minutes: %s",
+                reason,
+                RETRY_SECONDS // 60,
+                err,
+            )
+            async_fire(
+                self.hass,
+                self.entry,
+                EVENT_TARIFF_WRITE_FAILED,
+                {
+                    "reason": reason,
+                    "error": str(err),
+                    "retry_minutes": RETRY_SECONDS // 60,
+                    "failures": self._failures,
+                },
+            )
+            self._schedule(RETRY_SECONDS, force=force, reason=REASON_RETRY)
+            raise
+        if self._failures:
+            _LOGGER.info(
+                "The Tesla tariff is up to date again after %d failed attempts", self._failures
+            )
+            self._failures = 0
+        if not written:
+            _LOGGER.debug("Tesla tariff unchanged (%s), not rewritten", reason)
+            return
+        _LOGGER.info(
+            "Wrote the Tesla tariff (%s, %d export windows)", reason, len(self._windows)
+        )
+        async_fire(
+            self.hass,
+            self.entry,
+            EVENT_TARIFF_WRITTEN,
+            {"reason": reason, "windows": len(self._windows)},
+        )
+
+    async def _async_sync(self, force: bool) -> bool:
+        """True if a tariff was written, False if Tesla already had it."""
         async with self._lock:
             now = dt_util.utcnow()
             pruned = [w for w in self._windows if w.end > now]
+            if len(pruned) != len(self._windows):
+                _LOGGER.debug(
+                    "Dropped %d ended export windows", len(self._windows) - len(pruned)
+                )
             changed = len(pruned) != len(self._windows)
             self._windows = pruned
 
@@ -283,7 +350,7 @@ class TariffManager:
                 if _digest(tariff) == self._written:
                     if changed:
                         await self._async_save()
-                    return
+                    return False
 
             pw = await self._async_client()
             try:
@@ -295,12 +362,14 @@ class TariffManager:
                 raise HomeAssistantError(
                     f"The Tesla account's site is gateway {info['id']}, not this entry's {din}"
                 )
-            if info.get("installation_time_zone"):
-                self._timezone = info["installation_time_zone"]
+            site_zone = info.get("installation_time_zone")
+            if site_zone and site_zone != self._timezone:
+                _LOGGER.info("The Powerwall site's time zone is %s", site_zone)
+                self._timezone = site_zone
             tariff = self._build(_zone(self._timezone))
             if not force and _digest(tariff) == self._written:
                 await self._async_save()
-                return
+                return False
 
             try:
                 await self.hass.async_add_executor_job(_write, pw, tariff)
@@ -312,7 +381,7 @@ class TariffManager:
             # rather than mistaken for the tariff already being in place.
             self._written = _digest(tariff)
             await self._async_save()
-            _LOGGER.info("Wrote the Tesla tariff (%d export windows)", len(self._windows))
+            return True
 
     async def async_add_window(self, start: datetime | None, end: datetime, price: float) -> None:
         now = dt_util.utcnow()
@@ -330,17 +399,24 @@ class TariffManager:
         self._windows.append(ExportWindow(start, end, price))
         self._windows.sort(key=lambda w: w.start)
         await self._async_save()
-        try:
-            await self.async_sync(force=True)
-        except HomeAssistantError:
-            self._schedule(RETRY_SECONDS, force=True)
-            raise
+        _LOGGER.info(
+            "Export window set for %s to %s at %s/kWh",
+            dt_util.as_local(start).isoformat(timespec="minutes"),
+            dt_util.as_local(end).isoformat(timespec="minutes"),
+            price,
+        )
+        async_fire(
+            self.hass,
+            self.entry,
+            EVENT_EXPORT_WINDOW_SET,
+            {"start": start.isoformat(), "end": end.isoformat(), "price": price},
+        )
+        await self.async_sync(force=True, reason=REASON_WINDOW_SET)
 
     async def async_clear_windows(self) -> None:
+        count = len(self._windows)
         self._windows = []
         await self._async_save()
-        try:
-            await self.async_sync(force=True)
-        except HomeAssistantError:
-            self._schedule(RETRY_SECONDS, force=True)
-            raise
+        _LOGGER.info("Cleared %d export windows", count)
+        async_fire(self.hass, self.entry, EVENT_EXPORT_WINDOWS_CLEARED, {"count": count})
+        await self.async_sync(force=True, reason=REASON_WINDOWS_CLEARED)
